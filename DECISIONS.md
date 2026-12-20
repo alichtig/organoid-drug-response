@@ -309,6 +309,91 @@ Conventions used below:
 - **Where it's handled:** `pipeline/run_sheet.py`, `load_run_sheet`; test
   `test_without_reader_dates_ambiguous_rows_are_flagged_not_guessed`.
 
+### D18: Normalisation uses both controls, and media-only wells are not subtracted
+
+- **What I observed:** `docs/data_guide.md` defines vehicle wells as 100%
+  viability and positive-control wells as 0%. Layout B additionally provides
+  media-only wells (columns 12-13, no cells) described as usable for background;
+  Layout A has none. In the data, media-only wells read 549-807 RLU while
+  staurosporine wells read 2,971-4,462 RLU, so the kill control retains real
+  residual signal above true background.
+- **Options I considered:** normalise to the vehicle alone; normalise between
+  vehicle and positive control; or subtract media-only background first and then
+  normalise.
+- **What I chose and why:** normalise between the two controls,
+  `100 * (x - positive_mean) / (vehicle_mean - positive_mean)`, and report
+  media-only as background without subtracting it. Background subtraction is
+  only possible on Layout B, and applying it there but not on Layout A would make
+  the two incomparable -- which matters directly, because trametinib, olaparib
+  and fluorouracil are screened on both. A consistent two-point normalisation
+  across all plates is worth more than a marginally better floor on half of them.
+  The media mean is still stored per plate, so the comparison can be revisited.
+- **Where it's handled:** `pipeline/qc.py::percent_viability`;
+  `pipeline/normalise.py`.
+- **How a scientist can see it:** `media_mean` appears in the per-plate QC row,
+  and a plate whose media background exceeds its positive control mean raises a
+  QC warning.
+
+### D19: Percent viability is not clipped to 0-100
+
+- **What I observed:** vehicle control wells scatter around their own mean by
+  construction, so roughly half of them normalise above 100%, and treatment
+  wells at the top dose can fall slightly below 0%.
+- **Options I considered:** clip to [0, 100] for presentation, or report the
+  computed value.
+- **What I chose and why:** report it. A value of 112% is a true statement about
+  control variability on that plate; clipping would hide it, and worse, would
+  bias any curve fitted through those points towards an artificially tidy
+  plateau. Clipping also destroys the information that would reveal a
+  normalisation error in the first place.
+- **Where it's handled:** `pipeline/qc.py::percent_viability`; test
+  `test_values_above_one_hundred_are_not_clipped`.
+
+### D20: Plate QC is four independent checks, and a failing plate is reported
+
+- **What I observed:** no single metric catches everything this batch does
+  wrong. The rotated plate passes Z' (A4); a plate can have an adequate Z' and
+  still have an unusable vehicle CV; and `MC384-10237`'s defect is recorded only
+  in a bench note.
+- **What I chose and why:** a plate passes only if all four hold --
+  Z' >= 0.5, vehicle CV <= 20%, vehicle mean above positive-control mean, and at
+  least 4 usable control wells of each kind -- plus a signal window of at least
+  3x, and no plate-level bench-note failure. Thresholds are the conventional
+  screening values and are module constants, not literals, so they are visible
+  and adjustable in one place. A failing plate is reported with its metrics and
+  its reasons rather than suppressed, so a scientist sees both the numbers and
+  why they are untrustworthy.
+- **Where it's handled:** `pipeline/qc.py`, `assess`.
+- **How a scientist can see it:** the per-plate QC table carries every metric,
+  the status, and a semicolon-separated list of failure reasons.
+- **Outcome on this batch:**
+
+  | Plate | Read | Z' | Vehicle CV | QC |
+  |---|---|---|---|---|
+  | `MC384-10233` | 14:05 | 0.789 | 6.6% | PASS |
+  | `MC384-10234` | 14:11 | 0.815 | 5.8% | PASS (row P excluded, 30 controls) |
+  | `MC384-10235` | 14:16 | 0.775 | 7.1% | PASS (after rotation) |
+  | `MC384-10236` | 10:17 | 0.100 | 28.5% | FAIL, superseded |
+  | `MC384-10237` | 10:22 | 0.196 | 25.4% | FAIL (BN-006 and metrics) |
+  | `MC384-10236` | 10:50 | 0.854 | 4.5% | PASS |
+  | `MC384-10238` | 10:55 | 0.807 | 6.1% | PASS |
+
+  Five reads feed dose-response fitting. `MC384-10237` fails, so ORG-BR-045 has
+  no usable screen in this batch -- reported as unscreened rather than resistant.
+
+### D21: Excluded wells are removed before control statistics are computed
+
+- **What I observed:** row P of `MC384-10234` contains two vehicle wells (P1,
+  P2) and two positive-control wells (P23, P24). Excluding the row therefore
+  changes the plate's own normalisation anchors.
+- **What I chose and why:** compute control means and QC from surviving wells
+  only. Including evaporated control wells in the vehicle mean would drag the
+  100% anchor down and inflate every normalised value on the plate -- the
+  exclusion would then partly defeat itself. The surviving control count is
+  reported (30 rather than 32) so the reduction is visible rather than implicit.
+- **Where it's handled:** `pipeline/normalise.py`, `_control_values`; test
+  `test_excluded_control_wells_leave_the_control_count`.
+
 ---
 
 ## Design decisions
@@ -404,7 +489,7 @@ Conventions used below:
 |---|---|---|---|
 | Operator recorded as EH on the run sheet but RS in the bench notes and the reader export | `run_sheet.csv` row `MC384-10238`; `bench_notes.md` 11/4 and 11/7; `LS9_20261107_1048.txt` | No | Ask the lab which is correct; add a validation rule comparing run sheet operator against the reader session login |
 | Mycoplasma test on ORG-OV-019 still pending after a cloudy flask | `bench_notes.md` 11/4; `run_sheet.csv` comment on `MC384-10238` | Possibly, if positive | Hold the result as provisional until the test returns; re-screen if positive |
-| `MC384-10237` fails QC with no re-read available | `LS9_20261107_1015.txt` | Yes — all ORG-BR-045 results in this batch | Re-run the plate; until then report ORG-BR-045 as unscreened rather than resistant |
+| `MC384-10237` fails QC with no re-read available (Z' 0.196, vehicle CV 25.4%) | `LS9_20261107_1015.txt` | Yes — ORG-BR-045 has no usable screen in this batch | Re-run the plate; until then report ORG-BR-045 as unscreened rather than resistant |
 | `ORG-CR-013` is in the registry but never screened in this batch | `model_registry.csv` | No | Confirm whether it was intended to be included |
 | `Trametinb` typo persists in the source spreadsheet | `plate_layouts.xlsx` LAYOUT-A row 11 | No, canonicalised on read | Fix the spreadsheet so the canonical alias is not load-bearing |
 | Change log sheet rows are not in date order (2026-03-02, 2026-10-21, 2026-09-30) | `plate_layouts.xlsx` "Change log" | No | Minor; sort on next edit |
