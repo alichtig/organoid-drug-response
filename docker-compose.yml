@@ -43,7 +43,17 @@ services:
   app:
     <<: *image
     container_name: organoid-app
-    command: ["python", "-m", "app.main"]
+    # Streamlit has its own launcher; --server.address binds inside the container
+    # so the published port reaches it, and --server.headless suppresses the
+    # browser-open attempt and the e-mail prompt on first run.
+    command:
+      - "streamlit"
+      - "run"
+      - "app/main.py"
+      - "--server.port=8080"
+      - "--server.address=0.0.0.0"
+      - "--server.headless=true"
+      - "--browser.gatherUsageStats=false"
     ports:
       - "8080:8080"
     environment:

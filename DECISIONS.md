@@ -757,6 +757,91 @@ Conventions used below:
   rather than contingent on every future query staying read-only.
 - **Trade-offs:** none for this use.
 
+### A15: The app framework is Streamlit
+
+- **Decision:** Streamlit for the app, Altair for the figures.
+- **Why:** the follow-up interview includes making a small change to the app
+  live. Streamlit's model -- a script that re-runs top to bottom, with widgets
+  returning plain values -- is the one I can read aloud and modify under
+  observation without a build step or a client/server split. Altair comes with
+  Streamlit, so the figures add no dependency beyond the app framework itself.
+- **Trade-offs:** the whole script re-runs on every interaction, so expensive
+  work must be cached deliberately (`@st.cache_data`, cleared after a write).
+  A FastAPI app with a hand-written front end would give finer control and no
+  rerun model, at the cost of several hundred more lines of code I would then
+  have to defend line by line.
+
+### A16: Manual entries live in a separate database from the pipeline's
+
+- **Decision:** the app writes to `outputs/app_data.duckdb`; the pipeline owns
+  `outputs/organoid.duckdb` and never reads or writes the former destructively.
+- **Why:** the pipeline rebuilds its database from scratch on every run (A10),
+  because "re-runnable from raw files with a single command" has to mean the
+  database is a pure function of its inputs. Anything a technician typed would
+  be destroyed by the next pipeline run if it lived there. Separating them keeps
+  both properties: the generated database stays reproducible, and manual entries
+  survive. A test reopens the store to assert the entries persist.
+- **Trade-offs:** the app reads two databases and overlays one on the other,
+  which is more code than a single store. The alternative -- making the pipeline
+  merge rather than rebuild -- would trade a clear invariant for a convenience.
+
+### A17: Exclusions are overlaid at query time, not only on the next pipeline run
+
+- **Decision:** when a technician excludes a well, the app removes it from the
+  heatmap and from the replicate means behind the dose-response curve
+  immediately, by filtering at read time.
+- **Why:** the brief requires that the outputs reflect the change when a
+  technician enters or excludes data. Waiting for a pipeline re-run would make
+  the app a viewer of stale results rather than a review tool. The exclusion is
+  also persisted, so a later pipeline run can bake it in rather than relying on
+  the overlay forever.
+- **Trade-offs:** the figures can differ from the stored `dose_response` table
+  between a manual exclusion and the next pipeline run. The app states which
+  plate reads contributed, so the difference is visible rather than silent.
+
+### A18: An exclusion is withdrawn, never deleted
+
+- **Decision:** `withdraw_exclusion` marks the row withdrawn and writes a second
+  audit entry; nothing is removed.
+- **Why:** a deleted exclusion leaves no trace that a well was once removed from
+  analysis, which is exactly the fact an audit trail exists to preserve. A
+  withdrawal with its own reason tells a later reader both that the well was
+  excluded and that someone judged that wrong.
+- **Trade-offs:** the store grows monotonically. At this scale that is free.
+
+### A19: The heatmap colour scale is pinned to 0-100%, not fitted per plate
+
+- **Decision:** percent viability uses a fixed `[0, 100]` domain with clamping;
+  raw RLU keeps an automatic domain.
+- **Why:** I rendered the figure and looked at it, which is how this surfaced.
+  With an automatic domain each plate gets its own scale, so the same shade
+  means a different viability on each one and two plates cannot be compared by
+  eye -- which is most of what a heatmap is for in a review tool. Control wells
+  scatter above 100%, so the top end is clamped rather than allowed to stretch
+  the scale; the exact value is still in the tooltip and the well table.
+- **Trade-offs:** a plate whose values all sat outside 0-100 would render flat.
+  That would itself be a QC failure, and the QC view would say so.
+
+### A20: Missing wells are grey, not a step of the magnitude ramp
+
+- **Decision:** excluded and unmeasured wells are drawn in neutral grey with an
+  overlaid glyph, outside the sequential scale.
+- **Why:** giving them a step of the ramp -- the lightest, say -- would make
+  "no measurement" look like "no viable cells", which is the same error as
+  coercing `OVRFLW` to zero (D1), committed visually instead of numerically.
+  The glyph means the distinction survives greyscale printing and colour-vision
+  deficiency.
+- **Trade-offs:** two extra layers in the chart.
+
+### A21: QC status is a glyph and a word, never a colour alone
+
+- **Decision:** pass and fail render as a tick or cross with the word beside it,
+  and failing plates are listed with their reasons rather than only highlighted.
+- **Why:** roughly one in twelve men has a colour-vision deficiency, and this is
+  a tool for bench scientists who will read it quickly. Status colours are also
+  reserved in the palette so a status hue never impersonates a data series.
+- **Trade-offs:** none.
+
 ---
 
 ## Problems found but not fixed
@@ -776,6 +861,8 @@ Conventions used below:
 | `ORG-LU-999` has drug-response results but no row in `models` | `data/genomics.duckdb` | Drops out of any tissue-level query without error | Confirm whether the model was retired or the ID is a typo |
 | AUC of 1.12 (`ORG-LU-391` / paclitaxel), IC50 of −0.5 µM (`ORG-LU-391` / oxaliplatin), VAF of 1.3 (`ORG-LU-591` / TP53) | `data/genomics.duckdb` | Single rows; too few to move a median | Add range validation upstream; these indicate a gap that will eventually produce a worse value |
 | Breast (n=4) and Ovary (n=5) have too few sotorasib results for a reliable tissue median | `data/genomics.duckdb` | Would weaken q2 if a G12C carrier fell in either tissue; none does | Report tissue medians with their n, or pool thin tissues |
+| The app has no authentication; the audit trail records initials a user types in, not a verified identity | `app/main.py` | No, but it limits what the audit trail can prove | Take the actor from SSO in any real deployment; the store's schema already carries the field |
+| A manual exclusion changes the app's figures immediately but not the stored `dose_response` table until the pipeline re-runs | `app/queries.py` | Figures and the results table can disagree in that window | Have the pipeline read `outputs/app_data.duckdb` as an input, which the store is already shaped for |
 
 ---
 

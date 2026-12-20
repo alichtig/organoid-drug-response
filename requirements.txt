@@ -13,3 +13,9 @@ numpy>=2.0
 scipy>=1.14
 openpyxl>=3.1
 pytest>=8.0
+
+# App (Challenge 1 Part B). Streamlit pulls in altair, pandas and pyarrow,
+# all of which publish arm64 and amd64 wheels at Python 3.12.
+streamlit>=1.40
+altair>=5.0
+pandas>=2.0
