@@ -488,6 +488,71 @@ Conventions used below:
   available evidence that the chain from raw RLU to reported IC50 is correct,
   and they are a biological check rather than a software one.
 
+### D27: KRAS G12C is matched across three notations in the genomics database
+
+- **What I observed:** `variants.protein_change` in `data/genomics.duckdb`
+  records the same substitution three ways -- `G12C` (2 models), `p.G12C`
+  (6 models) and `p.Gly12Cys` (1 model, three-letter amino acid code). The
+  table also mixes bare and `p.`-prefixed notation generally: 16 rows bare, 94
+  prefixed.
+- **Why it matters more than it looks:** matching only `protein_change = 'G12C'`
+  returns 2 of the 9 carriers, and the two it finds are **both** sotorasib
+  non-responders. The naive query returns 2 models, 0 below their tissue median,
+  and supports the conclusion that KRAS G12C does not predict sotorasib
+  sensitivity. The correct query returns 8 models, 6 below tissue median, and
+  supports the opposite. The notation inconsistency does not merely lose rows;
+  it inverts the scientific answer, while producing a query that runs without
+  error and returns plausible-looking output.
+- **What I chose and why:** match the three observed forms explicitly rather
+  than with `LIKE '%G12C%'`, which would also catch a hypothetical `p.G12Cfs`
+  (a frameshift, a different variant) or `p.AG12C`. An explicit list fails
+  loudly-by-omission if a fourth notation appears, which is preferable to a
+  pattern that silently widens.
+- **Where it's handled:** `sql/q2.sql`; reported as a high-severity finding by
+  `sql/q4.sql`.
+- **How a scientist can see it:** q2 returns a
+  `kras_notation_as_recorded` column, so the notation each model was found
+  under is visible in the result rather than hidden by the normalisation.
+
+### D28: `drug_response` does not match its documented grain
+
+- **What I observed:** the brief describes `drug_response` as one row per model
+  x compound per release. Four triples appear twice. Three are exact duplicates;
+  `ORG-LU-665 / gemcitabine / R2026.3` has two rows with **different AUC values**
+  (0.445 and 0.655) and every other field identical.
+- **Options I considered:** average the conflicting values, return both rows,
+  or pick one deterministically and report the conflict.
+- **What I chose and why:** pick deterministically (lowest AUC) and flag it in
+  q4. Averaging invents a number that was never measured. Returning both breaks
+  the one-row-per-pair contract that q1 exists to provide, and would silently
+  double-count the model in q3. An arbitrary pick that varied between runs would
+  make the whole results table unreproducible, which is worse than a documented
+  arbitrary rule. The right fix is upstream and belongs to whoever owns the
+  release.
+- **Where it's handled:** `sql/q1.sql`, `sql/q3.sql`, reported by `sql/q4.sql`.
+
+### D29: Mis-cased model IDs are normalised before joining, not after
+
+- **What I observed:** `org-cr-304` in `drug_response` and `org-pa-553` in
+  `variants`, against a registry that uses `ORG-CR-304` and `ORG-PA-553`.
+- **What I chose and why:** `UPPER(TRIM(...))` inside every CTE, before any
+  join. Normalising afterwards would be too late -- the join would already have
+  dropped the row, and the loss is silent, with no error and no NULL to notice.
+  `org-pa-553` is a KRAS G12C carrier at VAF 0.406, so without this it is one of
+  the eight models in q2 that simply would not appear.
+- **Where it's handled:** all four queries; reported by `sql/q4.sql`.
+
+### D30: Release recency comes from `released_at`, not from sorting release IDs
+
+- **What I observed:** release IDs are `R2026.1`, `R2026.2`, `R2026.3`, which
+  sort correctly as text today.
+- **What I chose and why:** order by the `released_at` timestamp instead. A
+  future release numbered `R2026.10` would sort before `R2026.2` as a string and
+  quietly return stale results for every model -- a failure that would not raise
+  an error and would be very hard to spot in a results table. The cost of using
+  the timestamp is nothing.
+- **Where it's handled:** `sql/q1.sql`, `sql/q2.sql`, `sql/q3.sql`.
+
 ---
 
 ## Design decisions
@@ -707,6 +772,10 @@ Conventions used below:
 | Layout A rev 3 changed paclitaxel top concentration to 100 nM on 2026-10-21 | `plate_layouts.xlsx` "Change log" | Not for this batch, which postdates the revision | Check whether any earlier screens were processed against rev 2 concentrations and need reanalysis |
 | Layout A rev 2 swapped erlotinib for osimertinib | `plate_layouts.xlsx` "Change log" | No | Same as above — relevant only to historical data |
 | Vehicle CV is above 20% on both `MC384-10236` reads and on `MC384-10237` | reader exports | Yes, via QC status | Investigate dispensing consistency on the Layout B plates generally |
+| `ORG-LU-876` / ERBB2 is called both AMP (CN 17) and NEUTRAL (CN 2) in `copy_number` | `data/genomics.duckdb` | Not for q1-q4, but any amplification filter is order-dependent | Ask which call is correct; add a uniqueness constraint on (model_id, gene) |
+| `ORG-LU-999` has drug-response results but no row in `models` | `data/genomics.duckdb` | Drops out of any tissue-level query without error | Confirm whether the model was retired or the ID is a typo |
+| AUC of 1.12 (`ORG-LU-391` / paclitaxel), IC50 of −0.5 µM (`ORG-LU-391` / oxaliplatin), VAF of 1.3 (`ORG-LU-591` / TP53) | `data/genomics.duckdb` | Single rows; too few to move a median | Add range validation upstream; these indicate a gap that will eventually produce a worse value |
+| Breast (n=4) and Ovary (n=5) have too few sotorasib results for a reliable tissue median | `data/genomics.duckdb` | Would weaken q2 if a G12C carrier fell in either tissue; none does | Report tissue medians with their n, or pool thin tissues |
 
 ---
 
