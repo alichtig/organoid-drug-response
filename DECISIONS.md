@@ -842,6 +842,31 @@ Conventions used below:
   reserved in the palette so a status hue never impersonates a data series.
 - **Trade-offs:** none.
 
+### A22: The app puts the repository root on sys.path itself
+
+- **Decision:** `app/main.py` inserts the repository root into `sys.path` before
+  importing `app.*` and `pipeline.*`.
+- **Why:** `streamlit run app/main.py` inserts the *script's* directory onto
+  `sys.path`, not the repository root and not the working directory. So
+  `from app import charts` raises `ModuleNotFoundError` in the container no
+  matter what the working directory is. Doing it in the script keeps the app
+  launchable identically from the container, from a shell in any directory, and
+  from the test harness, without depending on `PYTHONPATH` being set correctly
+  in each of them.
+- **Trade-offs:** a path manipulation at the top of a module is usually a smell.
+  It is justified here because a Streamlit entry script is run as a script
+  rather than imported as a module, so it has no package context to rely on.
+- **How I found it, and what the first test missed:** I verified the server
+  returned HTTP 200 and concluded the app worked. It did not -- Streamlit
+  renders client-side, so an HTTP 200 only proves the server started, not that
+  the script ran. The first regression test I wrote for it was also wrong: it
+  ran the import via `python -c`, which prepends the current directory to
+  `sys.path`, so it passed whether or not the fix was present. The test now runs
+  with `-P` and an empty `PYTHONPATH` so the only path entry is the script's own
+  directory, which is what `streamlit run` actually provides. I confirmed it
+  fails when the fix is removed, which is the only way to know a regression test
+  tests anything.
+
 ---
 
 ## Problems found but not fixed

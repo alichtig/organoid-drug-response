@@ -21,8 +21,19 @@ pipeline could not determine is shown as an explicit caveat instead of a blank.
 from __future__ import annotations
 
 import os
+import sys
 from datetime import date
 from pathlib import Path
+
+# `streamlit run app/main.py` inserts the SCRIPT's directory onto sys.path, not
+# the repository root, so `from app import ...` and `from pipeline import ...`
+# cannot resolve however the working directory is set. Putting the repo root on
+# the path here keeps the app launchable the same way from the container, from
+# a shell in any directory, and from the test harness, without depending on
+# PYTHONPATH being set correctly in each of them.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import pandas as pd
 import streamlit as st

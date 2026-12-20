@@ -7,6 +7,7 @@ form that saves despite failing validation.
 """
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -332,3 +333,41 @@ class TestViews:
     def test_data_entry_is_disabled_until_initials_are_given(self, app):
         app.sidebar.radio[0].set_value("Data entry").run()
         assert any("initials" in i.value for i in app.info)
+
+
+class TestLaunchability:
+    """Guards the way the app is actually started in the container.
+
+    `streamlit run app/main.py` inserts the script's own directory onto
+    sys.path, not the repository root. A test that imports the module normally
+    cannot catch the resulting ImportError, because pytest has already put the
+    repo root on the path -- so this test reproduces Streamlit's setup in a
+    subprocess instead.
+    """
+
+    def test_the_app_imports_with_only_its_own_directory_on_the_path(self):
+        import subprocess
+        import sys as _sys
+
+        script = (
+            "import sys, os\n"
+            f"sys.path.insert(0, {str(REPO_ROOT / 'app')!r})\n"
+            f"os.chdir({str(REPO_ROOT)!r})\n"
+            "import main\n"
+            "print('OK')\n"
+        )
+        # -P (Python 3.11+) stops the interpreter prepending the current
+        # directory to sys.path. Without it this test passes whether or not the
+        # fix is present, because chdir'ing to the repo root would make `app`
+        # importable from the cwd entry -- an entry `streamlit run` does not
+        # have, which is exactly why the container failed and a naive test did
+        # not. PYTHONPATH is cleared for the same reason.
+        result = subprocess.run(
+            [_sys.executable, "-P", "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            env={**os.environ, "PYTHONPATH": ""},
+        )
+        assert "ModuleNotFoundError" not in result.stderr, result.stderr[-800:]
+        assert "OK" in result.stdout, result.stderr[-800:]
