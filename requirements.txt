@@ -1,0 +1,15 @@
+# Runtime and test dependencies.
+#
+# Lower bounds rather than exact pins: the evaluation runs on both arm64 (Apple
+# Silicon) and amd64, and exact pins occasionally lack a wheel for one of them,
+# which turns a dependency into a source build inside the container. The floors
+# below are the versions this was developed against.
+#
+# DuckDB >= 1.1 is required by docs/challenge_2_sql.md, which states that
+# data/genomics.duckdb was created with DuckDB 1.1.
+
+duckdb>=1.1
+numpy>=2.0
+scipy>=1.14
+openpyxl>=3.1
+pytest>=8.0
