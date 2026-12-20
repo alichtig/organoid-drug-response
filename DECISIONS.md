@@ -1,0 +1,436 @@
+# Decision Log
+
+Judgment calls about the data and the design, recorded as they were made.
+Every entry names the file, plate, well or record involved.
+
+Conventions used below:
+
+- **Confidence** mirrors the `confidence` field on each correction record:
+  *certain* (deterministic, no interpretation), *probable* (supported by
+  documented evidence), *uncertain* (best available reading; needs a human).
+- **BN-nnn** identifiers refer to entries in `annotations/bench_notes.toml`,
+  each of which quotes the bench note it was transcribed from.
+
+---
+
+## Data decisions
+
+### D1: Wells the reader could not measure are flagged, never zeroed
+
+- **What I observed:** `MC384-10233` contains `OVRFLW` at wells F17 and F18;
+  `MC384-10238` contains a bare `-` at K7. Three non-numeric tokens across the
+  three export files.
+- **Options I considered:** coerce to 0, coerce to null and drop the row, or
+  keep the well with an explicit flag and no numeric value.
+- **What I chose and why:** the third. Coercing `OVRFLW` to 0 would read
+  downstream as zero luminescence, i.e. complete cell kill, and F17/F18 sit in
+  the gemcitabine series on Layout A — so the error would land directly in a
+  reported IC50 and make the compound look more potent than it is. Dropping the
+  wells silently would hide that two replicates are missing. The well is kept
+  with `value = None`, a `flag` of `overflow` or `not_read`, and the original
+  token preserved in `raw_token`.
+- **Where it's handled:** `pipeline/reader_export.py`, `_parse_well_token`.
+- **How a scientist can see it:** the well appears in the well-level table with
+  its flag and original token; flagged wells are counted per plate in the run
+  log.
+
+### D2: `MC384-10235` was read rotated 180 degrees and the grid is transformed
+
+- **What I observed:** on this plate, Layout A's vehicle columns (1-2) read a
+  median 5,871 RLU while its kill-control columns (23-24) read 253,332 —
+  exactly inverted. The bench notes say so explicitly: *"10235 went into the
+  reader rotated (A1 at the back-right corner) — only noticed after the read."*
+- **Options I considered:** discard the plate, report it as failed QC, or
+  transform the grid so exported positions map to true plate positions.
+- **What I chose and why:** transform. The note identifies the cause precisely,
+  the inversion in the controls corroborates it independently, and the read
+  itself is otherwise sound. Discarding would throw away the only screen of
+  ORG-CR-031 in this batch. Exported well `(row, col)` maps to plate well
+  `rotate_180(row, col)`, i.e. A1 to P24.
+- **Where it's handled:** `annotations/bench_notes.toml` BN-003;
+  `pipeline/annotations.py`, `rotate_well_180`.
+- **How a scientist can see it:** a correction row of action `canonicalised`
+  against plate `MC384-10235`, citing BN-003 and the quoted note; the app's
+  plate view labels the plate as rotation-corrected.
+
+### D3: Row P of `MC384-10234` is excluded as evaporated
+
+- **What I observed:** row P vehicle wells read a median 154,375 RLU against
+  approximately 230,000 for rows A-O — a 33% depression confined to a single
+  row. The bench notes record the plate on the bottom shelf next to the
+  incubator fan with *"Row P of 10234 looked dry when I checked at 5pm."*
+- **Options I considered:** keep the row, exclude the row, or attempt a
+  row-wise normalisation correction.
+- **What I chose and why: exclude.** Row P of Layout A carries the osimertinib
+  series, so a uniform signal depression there would be read as drug effect in
+  a model (ORG-LU-022, EGFR L858R) that genuinely responds to osimertinib —
+  inflating apparent potency in exactly the compound most likely to be reported.
+  Rows O and P are a replicate pair, so excluding P leaves the series supported
+  by row O rather than destroying it. I rejected a normalisation correction
+  because evaporation does not scale signal uniformly and inventing a factor
+  would be less honest than losing the replicate.
+- **Where it's handled:** `annotations/bench_notes.toml` BN-004.
+- **How a scientist can see it:** 24 well-level exclusion records, each citing
+  BN-004 and the quoted note; the plate heatmap greys the excluded row.
+
+### D4: Both reads of `MC384-10236` are loaded, with the earlier one superseded
+
+- **What I observed:** the plate appears twice — `LS9_20261107_1015.txt` at
+  10:17:05 and `LS9_20261107_1048.txt` at 10:50:14. The bench notes explain it:
+  the plate went in before the 10-minute room-temperature equilibration and was
+  re-read about 30 minutes later. The two reads are not equivalent:
+
+  | Read | Chamber temp | Vehicle CV | Z'-factor |
+  |---|---|---|---|
+  | 10:17 | 19.4 C | 28.5% | 0.10 |
+  | 10:50 | 23.6 C | 4.5% | 0.85 |
+
+  The cold read also shows a 78% signal difference between its two vehicle
+  control blocks, consistent with an unequilibrated plate.
+- **Options I considered:** drop the cold read at parse time, keep only the
+  passing read, or load both and mark one superseded.
+- **What I chose and why:** load both. Dropping the row would be precisely the
+  silent fix the brief warns against — a scientist later asking "didn't we read
+  that plate twice?" would get no answer from the data. Both reads are stored;
+  the 10:17 read carries a `superseded` correction naming the preferred read
+  and the reason. Only the 10:50 read feeds dose-response fitting.
+- **Where it's handled:** `annotations/bench_notes.toml` BN-005.
+- **How a scientist can see it:** the superseded read is visible in the plate
+  read table with its status and reason; the QC table shows both with their
+  individual metrics.
+
+### D5: `MC384-10237` is flagged, not excluded, and no wells are dropped
+
+- **What I observed:** Z'-factor 0.196 and vehicle CV 25.4%, both far outside
+  the range of the other Layout B plates. The bench notes give the cause: *"the
+  multichannel was sticking while adding CTG — some wells may have gotten less
+  reagent."* There is no re-read of this plate.
+- **Options I considered:** exclude the plate entirely, exclude suspect wells,
+  or keep it with a QC failure and a flag.
+- **What I chose and why:** keep and flag. The note cannot identify *which*
+  wells were under-dispensed, so any well-level exclusion would be guesswork
+  dressed as a correction. The plate fails the QC rule on its own metrics and
+  its results are reported as failing rather than suppressed, so a scientist can
+  see both the numbers and the reason they are untrustworthy.
+- **Where it's handled:** `annotations/bench_notes.toml` BN-006.
+- **How a scientist can see it:** QC table shows FAIL with the metric values and
+  the cited note; results derived from this plate carry the plate's QC status.
+
+### D6: `ORG-OV-091` on `MC384-10238` is read as `ORG-OV-019`
+
+- **What I observed:** the run sheet's model ID for this plate does not exist in
+  `model_registry.csv`. `ORG-OV-019` does exist and is the only ovary model.
+  The technician who seeded the plate wrote: *"10238 is the OV-019 line — I
+  think the ID on the run sheet is wrong, please double-check."*
+- **Options I considered:** leave the plate unassigned to a model, drop it, or
+  infer `ORG-OV-019`.
+- **What I chose and why:** infer, at **probable** confidence rather than
+  certain. 091 against 019 is a digit transposition, the registry has exactly
+  one candidate, and the person who handled the flask named it. But this is an
+  inference from a note, not a mechanical reformat, and the note itself asks for
+  a double-check — so it is recorded at a confidence level that puts it in
+  `needs_review()` rather than disappearing into the canonicalisation noise.
+- **Where it's handled:** `annotations/bench_notes.toml` BN-001.
+- **How a scientist can see it:** a correction row of action `inferred`,
+  confidence `probable`, quoting the note; surfaced in the app's review list.
+
+### D7: Ambiguous dates are resolved against the instrument, not a locale default
+
+- **What I observed:** `run_sheet.csv` mixes three date conventions. Every
+  slash-formatted date in the packet has both components <= 12, so none can be
+  resolved from its own text:
+
+  | Plate | Run sheet read date | Month-first reading | Day-first reading |
+  |---|---|---|---|
+  | `MC384-10234` | `11/6/2026` | 6 Nov | 11 Jun |
+  | `MC384-10235` | `06/11/2026` | 6 Jun | 6 Nov |
+
+- **Options I considered:** assume US convention throughout, assume per-operator
+  convention, use the ordering constraint seeded <= treated <= read, or anchor
+  on an independent record.
+- **What I chose and why:** anchor on the plate reader. The reader writes its
+  own read timestamp, which is a machine record rather than a hand entry.
+  Whichever reading of the run sheet's read date matches the reader fixes the
+  convention for that row, and the seeded and treated dates are then parsed the
+  same way. A locale assumption would have got one of the two rows above wrong
+  whichever way I picked; the ordering constraint alone does not separate them,
+  since both readings are consistently ordered. Resolved: 10234 is month-first,
+  10235 and 10238 are day-first — two rows of the same file using opposite
+  conventions, both now correct and both consistent with the bench notes.
+- **Where it's handled:** `pipeline/identifiers.py`, `infer_day_first` and
+  `resolve_date`.
+- **How a scientist can see it:** a `canonicalised` correction per reformatted
+  date, recording the original string and the convention applied. Where neither
+  reading matches the instrument, `infer_day_first` returns `None` and the row
+  is flagged rather than guessed.
+
+### D8: Identifiers are canonicalised, with numeric parts zero-padded
+
+- **What I observed:** every run sheet row but the first deviates from the
+  documented format — `mc384-10234`, `MC384 10235`, `MC38410236`,
+  `MC384-10237 ` (trailing space), and models `org_lu_22`, `ORG-CR-31`,
+  `ORGPA007`. Layout IDs appear as `LAYOUT-A`, `A`, `Layout A`, `B`,
+  `LAYOUT-B` and `layout b`.
+- **What I chose and why:** all are reformatted to the documented patterns from
+  `docs/data_guide.md`. The numeric part of a model ID is zero-padded to three
+  digits, because `ORG-LU-22` and `ORG-LU-022` are the same model and would
+  otherwise split into two. An unknown tissue code raises rather than passing
+  through, since the code set is closed and fixed.
+- **Where it's handled:** `pipeline/identifiers.py`;
+  `pipeline/layouts.py::canonical_layout_id`.
+- **How a scientist can see it:** one `canonicalised` correction per field, at
+  `certain` confidence since no interpretation is involved.
+
+### D9: Three Unicode spellings of micromolar are unified
+
+- **What I observed:** `plate_layouts.xlsx` writes micromolar three ways —
+  `uM`, `µM` (U+00B5 MICRO SIGN) and `μM` (U+03BC GREEK SMALL LETTER MU). The
+  last two are visually identical but compare unequal as strings. Layout A uses
+  the micro sign on most rows and Greek mu on the olaparib row.
+- **What I chose and why:** normalise with Unicode NFKD, which decomposes
+  U+00B5 to U+03BC, before any unit lookup. An unrecognised unit raises rather
+  than defaulting to micromolar, because a wrong default shifts every IC50 on
+  the plate by a factor of 1000.
+- **Where it's handled:** `pipeline/units.py`, `normalise_unit`.
+- **How a scientist can see it:** concentrations are reported in micromolar with
+  the original text retained in `concentration_raw`.
+
+### D10: `5-FU` and `5-Fluorouracil` are the same compound
+
+- **What I observed:** Layout A row I names the compound `5-FU`; Layout B row M
+  names it `5-Fluorouracil`. Olaparib and trametinib also appear in both
+  layouts, spelled consistently.
+- **What I chose and why:** both canonicalise to `fluorouracil`. Left distinct,
+  one drug's results would split into two unrelated dose-response entries —
+  plates 10233/10234/10235 under one name and 10236/10237/10238 under another —
+  and nobody comparing models across layouts would notice. Canonicalisation is
+  an explicit alias table rather than fuzzy matching: `Sotorasib` and
+  `Sorafenib` are real but different drugs with similar names, and a fuzzy
+  matcher would silently merge them. An unknown name raises.
+- **Where it's handled:** `pipeline/compounds.py`, `COMPOUND_ALIASES`.
+- **How a scientist can see it:** the raw spreadsheet name is retained on every
+  well record alongside the canonical name.
+
+### D11: Dilution direction is read from each sheet's own notes
+
+- **What I observed:** the two layouts run their dilution series in opposite
+  directions, stated only in prose. Layout A: *"Highest concentration in the
+  FIRST column of each block (col 3 and col 13), then stepping down."* Layout B:
+  *"LOWEST concentration in the first column of each block (col 2 and col 14);
+  concentration increases left to right."*
+- **Options I considered:** hardcode a direction per layout ID, or derive it
+  from the notes at parse time.
+- **What I chose and why:** derive, and raise if the notes do not state it
+  unambiguously. Hardcoding means a revised layout or a new Layout C is
+  processed under a stale assumption, and the failure is invisible — an inverted
+  curve still fits, and would report a sensitive model as resistant. A loud
+  failure on an unrecognised note is the safer default. I verified the derived
+  directions against the data: mean signal falls monotonically with dose for
+  trametinib and sotorasib on 10233, osimertinib on 10234, trametinib on 10236
+  and SN-38 on 10238 — clean sigmoids on both layouts, in opposite column
+  directions.
+- **Where it's handled:** `pipeline/layouts.py`, `_direction_from_notes`.
+- **How a scientist can see it:** each layout's resolved direction is stored and
+  shown in the app's plate view.
+
+### D12: The operator conflict on `MC384-10238` is flagged, not resolved
+
+- **What I observed:** `run_sheet.csv` records EH as operator. The bench notes
+  show RS dosing 10236-10238 on 11/4 and re-reading 10238 on 11/7, and the
+  reader export for that session records `Operator: rsingh`.
+- **What I chose and why:** flag at **uncertain** confidence and change nothing.
+  The operator does not affect any reported result, and overwriting a signed
+  bench record on inference would be a worse error than leaving a known
+  discrepancy visible. The lab should reconcile it.
+- **Where it's handled:** `annotations/bench_notes.toml` BN-002.
+
+### D13: A pending mycoplasma test is a caveat, not an exclusion
+
+- **What I observed:** the ovary flask looked cloudy before seeding and a
+  mycoplasma test was sent; the result is still pending. `run_sheet.csv` carries
+  the comment `myco pending` on `MC384-10238`.
+- **What I chose and why:** report the results with the caveat attached rather
+  than withholding them. Contamination is neither confirmed nor excluded, and
+  suppressing results on an unresolved suspicion would be its own distortion of
+  the record. Revisit when the test returns.
+- **Where it's handled:** `annotations/bench_notes.toml` BN-008.
+
+### D14: `MC384-10239` has no data, and that absence is documented
+
+- **What I observed:** the plate was dropped during transfer and discarded. Its
+  run sheet row has empty treatment and read dates, and no reader export
+  contains the barcode.
+- **What I chose and why:** record it as `no_data_expected` so the gap is
+  explained rather than appearing as missing data a reviewer has to chase.
+- **Where it's handled:** `annotations/bench_notes.toml` BN-007.
+
+### D15: An annotation that no longer matches the data stops the run
+
+- **What I observed:** BN-001 corrects `ORG-OV-091` to `ORG-OV-019` on
+  `MC384-10238`. If someone later fixes the run sheet at source, the annotation
+  would still be present and would be applied to whatever value is there now.
+- **Options I considered:** apply the correction unconditionally, skip it
+  silently when the source no longer matches, or require the recorded
+  `from_value` to match and raise otherwise.
+- **What I chose and why:** require the match and raise. A silent skip would be
+  invisible on the day the annotations file drifts out of date, and an
+  unconditional apply could overwrite a correct value with a stale one. The
+  error message names the annotation ID and both values, so the fix is obvious:
+  delete the annotation once the source is corrected.
+- **Where it's handled:** `pipeline/run_sheet.py`, the `CORRECT_FIELD` branch of
+  `load_run_sheet`; test `test_a_stale_annotation_raises_rather_than_misapplying`.
+- **How a scientist can see it:** the run stops with the annotation ID in the
+  message rather than producing results from a stale rule.
+
+### D16: Annotation corrections are applied before registry validation
+
+- **What I observed:** the run sheet's `ORG-OV-091` is both malformed with
+  respect to the registry and corrected by a bench note. The order of those two
+  operations changes the output.
+- **What I chose and why:** apply the annotation first, then validate against
+  the registry. Validating first would raise a "model not in registry" issue on
+  every run for a plate whose model is in fact known, training whoever reads the
+  issue list to ignore it. The ordering is asserted by a test rather than left
+  to the reading order of the function.
+- **Where it's handled:** `pipeline/run_sheet.py`; test
+  `test_the_corrected_model_is_no_longer_flagged_as_missing`.
+
+### D17: Run dates must be loadable only after the reader exports
+
+- **What I observed:** resolving the ambiguous run sheet dates requires the
+  instrument's own read timestamp (D7), so the run sheet cannot be loaded
+  independently of the reader exports.
+- **What I chose and why:** make the dependency explicit in the signature —
+  `load_run_sheet` takes a `reader_read_dates` mapping — rather than having the
+  loader reach for the export files itself. With no reader date available, an
+  ambiguous date resolves to `None` and the row carries an issue, instead of
+  defaulting to a locale. This is a genuine ordering constraint in the pipeline,
+  not an implementation accident, so it is visible in the type signature.
+- **Where it's handled:** `pipeline/run_sheet.py`, `load_run_sheet`; test
+  `test_without_reader_dates_ambiguous_rows_are_flagged_not_guessed`.
+
+---
+
+## Design decisions
+
+### A1: Bench notes reach the pipeline as a hand-transcribed annotations file
+
+- **Decision:** each consequential bench note is transcribed once, by hand, into
+  `annotations/bench_notes.toml`, carrying the verbatim quote it rests on, the
+  dated entry it came from, a confidence level, and any independent
+  corroboration from the data. The pipeline reads only this file and never
+  parses the prose.
+- **Why:** the notes are informal free text written by three people in two date
+  formats. Parsing them at runtime, by rules or by a language model, would be
+  unreproducible and unauditable — the same sentence could be read differently
+  between runs and a reviewer could not tell why. Transcription makes every
+  behaviour traceable to a specific sentence and makes disagreement with a
+  reading reviewable in a diff.
+- **Trade-offs:** a new bench note requires a human edit before it affects
+  processing, so the file can fall behind the lab. Mitigated by the loader
+  failing loudly on malformed entries and by the test suite loading the real
+  file, so a typo breaks the build. Notes with no operational consequence are
+  recorded as `no_action` so the file also documents what was read and
+  considered.
+
+### A2: Every change emits a correction record with an explicit confidence
+
+- **Decision:** canonicalisation, unit conversion, inference, exclusion and
+  conflict resolution all emit a `Correction` carrying the original and new
+  value, the action, the reason, the evidence it rests on, and a confidence of
+  certain, probable or uncertain. These are written to the structured log and
+  persisted to a database table. The log is append-only.
+- **Why:** the brief states that silent fixes count against you even when the
+  result is correct. Confidence is part of the record because expanding
+  `ORGPA007` to `ORG-PA-007` is mechanical while inferring `ORG-OV-019` rests on
+  a technician's note — collapsing both into "fixed" would erase the distinction
+  a reviewer most needs. `needs_review()` returns only the non-certain entries.
+- **Trade-offs:** more rows than a simple log, and every correction site must
+  supply evidence, which is deliberate friction.
+
+### A3: Parsers raise on malformed input rather than returning partial data
+
+- **Decision:** a short row, a missing row, a duplicate row, a missing plate ID,
+  a plate count that disagrees with the file's own declaration, an unassigned
+  well, a double-assigned well, or a point count that contradicts the layout
+  notes all raise.
+- **Why:** a half-parsed plate carrying 360 wells instead of 384 would flow
+  through normalisation and curve fitting without anything noticing. A crash is
+  recoverable; a plausible wrong number is not.
+- **Trade-offs:** a malformed file stops the run instead of yielding partial
+  results. Acceptable, because the pipeline is re-runnable from raw files.
+
+### A4: Control polarity is checked separately from the Z'-factor
+
+- **Decision:** QC asserts that vehicle control signal exceeds positive control
+  signal, as a check distinct from Z' and CV.
+- **Why:** this is the most useful thing I learned from the data. The Z'-factor
+  for rotated plate `MC384-10235` is **0.775 both before and after the rotation
+  correction** — identical, because Z' is computed from the absolute difference
+  between control means and is therefore blind to which control is which. A
+  plate read upside down passes standard plate QC with an excellent score. Only
+  a directional check catches it.
+- **Trade-offs:** none meaningful; it is one comparison.
+
+### A5: Tests build synthetic fixtures instead of reading the packet data
+
+- **Decision:** unit tests construct their own reader exports and layout
+  workbooks in `tests/conftest.py`. The exceptions are deliberate: the test
+  suite loads the real `annotations/bench_notes.toml` to guard the
+  transcription.
+- **Why:** each test then states one behaviour in isolation and can inject
+  values the packet does not contain — a `SATURATED` token, an eight-column
+  block, contradictory layout notes — none of which could be exercised against
+  fixed data. It also keeps the suite from depending on files the brief says
+  not to modify.
+- **Trade-offs:** fixtures must be kept faithful to the real format. Addressed
+  by validating the parsers against the real files during development and by
+  the real-file annotation tests.
+
+### A6: TOML for the annotations file
+
+- **Decision:** `annotations/bench_notes.toml`, read with `tomllib`.
+- **Why:** `tomllib` is in the Python standard library from 3.11, so this adds
+  no dependency to the container, and unlike JSON the format supports comments —
+  which matters for a file whose purpose is to explain itself to a reviewer.
+- **Trade-offs:** read-only in the standard library, which is all the pipeline
+  needs; a writer would require a third-party package.
+
+---
+
+## Problems found but not fixed
+
+| Problem | Where | Affects reported results? | What I'd do |
+|---|---|---|---|
+| Operator recorded as EH on the run sheet but RS in the bench notes and the reader export | `run_sheet.csv` row `MC384-10238`; `bench_notes.md` 11/4 and 11/7; `LS9_20261107_1048.txt` | No | Ask the lab which is correct; add a validation rule comparing run sheet operator against the reader session login |
+| Mycoplasma test on ORG-OV-019 still pending after a cloudy flask | `bench_notes.md` 11/4; `run_sheet.csv` comment on `MC384-10238` | Possibly, if positive | Hold the result as provisional until the test returns; re-screen if positive |
+| `MC384-10237` fails QC with no re-read available | `LS9_20261107_1015.txt` | Yes — all ORG-BR-045 results in this batch | Re-run the plate; until then report ORG-BR-045 as unscreened rather than resistant |
+| `ORG-CR-013` is in the registry but never screened in this batch | `model_registry.csv` | No | Confirm whether it was intended to be included |
+| `Trametinb` typo persists in the source spreadsheet | `plate_layouts.xlsx` LAYOUT-A row 11 | No, canonicalised on read | Fix the spreadsheet so the canonical alias is not load-bearing |
+| Change log sheet rows are not in date order (2026-03-02, 2026-10-21, 2026-09-30) | `plate_layouts.xlsx` "Change log" | No | Minor; sort on next edit |
+| Layout A rev 3 changed paclitaxel top concentration to 100 nM on 2026-10-21 | `plate_layouts.xlsx` "Change log" | Not for this batch, which postdates the revision | Check whether any earlier screens were processed against rev 2 concentrations and need reanalysis |
+| Layout A rev 2 swapped erlotinib for osimertinib | `plate_layouts.xlsx` "Change log" | No | Same as above — relevant only to historical data |
+| Vehicle CV is above 20% on both `MC384-10236` reads and on `MC384-10237` | reader exports | Yes, via QC status | Investigate dispensing consistency on the Layout B plates generally |
+
+---
+
+## If I had more time
+
+In priority order:
+
+1. **Per-well QC rather than per-plate only.** Spatial effects like the row P
+   evaporation on `MC384-10234` were caught here because a technician wrote them
+   down. An automated row and column trend test on vehicle wells would catch the
+   ones nobody noticed, and is the single highest-value addition.
+2. **Reconcile the reader session operator against the run sheet automatically.**
+   The data to catch the `MC384-10238` discrepancy is already parsed; it just is
+   not compared.
+3. **Replicate-level agreement metrics.** Layout A gives four replicate wells per
+   concentration across two blocks. Reporting between-block variance per
+   compound would flag plates where a curve is driven by one outlying block.
+4. **Bootstrap confidence intervals on IC50.** A point estimate from ten
+   concentrations with a partial response is weakly determined, and reporting it
+   without an interval invites over-reading.
+5. **Make the annotations file reviewable in the app.** It is currently a file
+   in the repo; a read-only view of the transcribed notes and their quotes would
+   let a bench scientist check the transcription without reading TOML.
