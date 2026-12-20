@@ -107,6 +107,21 @@ class RunSheet:
         screened = {r.model_id for r in self.runs}
         return set(self.models) - screened
 
+    def plates_expecting_data_without_reads(self, results) -> list[str]:
+        """Plates the bench expected data for, where no reader export arrived.
+
+        A missing export is either an unexplained gap or a plate recorded as
+        discarded (``expects_data = False``). Only the former is reportable --
+        MC384-10239 is explained by BN-007 and must not be warned about on every
+        run, or the warning stops meaning anything.
+        """
+        read_barcodes = {getattr(r, "plate_barcode", None) for r in results}
+        return sorted(
+            run.plate_barcode
+            for run in self.runs
+            if run.expects_data and run.plate_barcode not in read_barcodes
+        )
+
 
 def load_model_registry(path: str | Path, log: CorrectionLog) -> dict[str, Model]:
     """Load the model registry, canonicalising IDs."""

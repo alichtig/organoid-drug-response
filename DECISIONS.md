@@ -593,6 +593,60 @@ Conventions used below:
   comment.
 - **Trade-offs:** none; three short tests.
 
+### A8: The layout is stored once, not repeated onto every well
+
+- **Decision:** `layouts` and `layout_wells` hold the compound, concentration,
+  dose index and replicate block for each well of each layout. The `wells`
+  table holds only what the *read* produced -- raw value, reader flag,
+  exclusion, normalised viability -- and the `well_results` view rejoins them.
+- **Why:** a well's compound and concentration are facts about the layout, not
+  about the read. Copying them onto 384 rows per plate read would store the same
+  fact 2,688 times in this batch alone and let the copies drift from the
+  spreadsheet. The brief asks for a schema with no duplicated facts, and this is
+  the one place the duplication would otherwise be large. A test asserts that
+  `wells` has no `compound` or `concentration_um` column, so the normalisation
+  cannot be quietly undone later for convenience.
+- **Trade-offs:** every well-level query needs a join. Mitigated by the
+  `well_results` view, which is what the app and the ad-hoc queries actually use.
+
+### A9: Bench record and instrument record are separate tables
+
+- **Decision:** `plate_runs` is one row per plate (what the bench recorded);
+  `plate_reads` is one row per read (what the instrument produced), keyed on
+  `(plate_barcode, read_time)`.
+- **Why:** `MC384-10236` was read twice. With a single table keyed on barcode,
+  the second read would overwrite the first and the duplicate would disappear --
+  the exact silent fix D4 exists to avoid. Separating them lets both reads
+  persist with their own QC rows and temperatures, with one marked superseded.
+- **Trade-offs:** a two-column key on four tables.
+
+### A10: The database is rebuilt from scratch on every run
+
+- **Decision:** `create_database` deletes any existing file and reapplies the
+  schema.
+- **Why:** the brief requires the pipeline to be re-runnable from raw files to
+  database with a single command. An incrementally-updated database would make
+  "re-runnable" mean something weaker, and would let a stale row from an earlier
+  run survive a change to the annotations or the QC rule. Outputs go to
+  `outputs/`, never into `data/`, so the packet stays exactly as received.
+- **Trade-offs:** no incremental loading. Irrelevant at this scale -- a full
+  rebuild is a few seconds -- and would need revisiting for a real screening
+  cadence.
+
+### A11: Review warnings are grouped before being logged
+
+- **Decision:** corrections needing human review are grouped by field, action,
+  confidence and evidence, and logged once per group with a count and up to
+  five example records.
+- **Why:** row P of `MC384-10234` alone produces 24 identical review entries.
+  Emitting 24 copies of one warning is how a reader learns to skip warnings
+  entirely, which would then hide the two genuinely distinct items (the inferred
+  model ID and the operator conflict). The grouped output is three lines, and
+  the full 26 rows are still in the `corrections` table and the
+  `corrections_needing_review` view for anyone who wants them.
+- **Trade-offs:** the console no longer lists every affected well; the database
+  still does.
+
 ---
 
 ## Problems found but not fixed
