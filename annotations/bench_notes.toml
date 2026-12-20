@@ -1,0 +1,203 @@
+# Machine-readable annotations derived by hand from data/raw/bench_notes.md
+#
+# WHY THIS FILE EXISTS
+# --------------------
+# The bench notes are part of the experimental record and contain facts that
+# change reported results, but they are informal free text written by three
+# people in two date formats. Parsing them with rules or an LLM at pipeline
+# runtime would be unreproducible and unauditable: the same note could be read
+# differently between runs, and a reviewer could not tell why.
+#
+# Instead each note that carries consequence is transcribed here once, by a
+# human, with the quote it came from. The pipeline reads only this file. That
+# makes every behaviour traceable to a specific sentence a technician wrote,
+# and makes disagreement with the transcription reviewable in a diff.
+#
+# Notes with no operational consequence are recorded as kind = "no_action" so
+# the file documents that they were read and considered, not overlooked.
+#
+# FIELDS
+#   id            stable reference, cited in logs and the database
+#   kind          what the pipeline should do (see pipeline/annotations.py)
+#   plate         canonical plate barcode, or "" when not plate-specific
+#   scope         "plate" | "row:X" | "column:N" | "well:XN"
+#   reason        why, in terms a scientist reads
+#   source_entry  which dated entry of bench_notes.md
+#   source_quote  verbatim words the annotation rests on
+#   confidence    certain | probable | uncertain
+#   corroboration independent evidence from the data, if any
+
+schema_version = 1
+source_file = "data/raw/bench_notes.md"
+
+
+# --- Corrections to recorded fields -------------------------------------------
+
+[[annotation]]
+id = "BN-001"
+kind = "correct_field"
+plate = "MC384-10238"
+scope = "plate"
+field = "model_id"
+from_value = "ORG-OV-091"
+to_value = "ORG-OV-019"
+reason = """
+The run sheet's model ID for this plate does not exist in model_registry.csv. \
+The technician who seeded it recorded that the run sheet ID is wrong and named \
+ORG-OV-019, which does exist and is the ovary line. 091 vs 019 is a digit \
+transposition."""
+source_entry = "Wed 11/4 - RS"
+source_quote = "10238 is the OV-019 line - I think the ID on the run sheet is wrong, please double-check."
+confidence = "probable"
+corroboration = "ORG-OV-091 is absent from model_registry.csv; ORG-OV-019 is present and is the only ovary model."
+
+[[annotation]]
+id = "BN-002"
+kind = "flag_conflict"
+plate = "MC384-10238"
+scope = "plate"
+field = "operator"
+from_value = "EH"
+to_value = ""
+reason = """
+run_sheet.csv records EH as operator, but the bench notes show RS dosing \
+10236-10238 on 11/4 and reading 10238 on 11/7. Left unresolved: the operator \
+does not affect any reported result, and guessing would overwrite a signed \
+record. Flagged for the lab to reconcile."""
+source_entry = "Wed 11/4 - RS and Sat 11/7 - RS"
+source_quote = "Dosed 10236-10238, Layout B."
+confidence = "uncertain"
+corroboration = "Reader export LS9_20261107_1048.txt records Operator: rsingh for the session containing 10238."
+
+
+# --- Plate handling problems that change reported results ----------------------
+
+[[annotation]]
+id = "BN-003"
+kind = "rotate_180"
+plate = "MC384-10235"
+scope = "plate"
+reason = """
+The plate was loaded into the reader rotated by 180 degrees, so the exported \
+grid is mirrored in both axes relative to the layout. Without correcting this, \
+every control is read as its opposite and every dose-response curve is \
+inverted, which would report a sensitive model as resistant."""
+source_entry = "Fri 11/6 - JK"
+source_quote = "10235 went into the reader rotated (A1 at the back-right corner) - only noticed after the read."
+confidence = "certain"
+corroboration = "Columns 1-2 (Layout A vehicle) read a median 5,871 RLU while columns 23-24 (kill control) read 253,332 - exactly inverted."
+
+[[annotation]]
+id = "BN-004"
+kind = "exclude_wells"
+plate = "MC384-10234"
+scope = "row:P"
+reason = """
+The plate sat on the bottom shelf next to the incubator fan and row P was \
+observed dry in the afternoon. Evaporation concentrates the well and depresses \
+the CTG signal, which would read as drug effect in the osimertinib series that \
+occupies rows O and P of Layout A."""
+source_entry = "Mon 11/2 - JK"
+source_quote = "Row P of 10234 looked dry when I checked at 5pm, the plate was on the bottom shelf right next to the fan."
+confidence = "probable"
+corroboration = "Row P vehicle wells median 154,375 RLU against ~230,000 for rows A-O, a 33 percent depression confined to one row."
+
+[[annotation]]
+id = "BN-005"
+kind = "supersede_read"
+plate = "MC384-10236"
+scope = "plate"
+superseded_read_time = "2026-11-07T10:17:05"
+preferred_read_time = "2026-11-07T10:50:14"
+reason = """
+The plate was read before the 10-minute room-temperature equilibration and \
+re-read roughly 30 minutes later. Both reads are in the raw files. The first is \
+kept in the database and marked superseded rather than deleted, so the \
+duplicate is visible to anyone asking why the plate was read twice."""
+source_entry = "Sat 11/7 - RS"
+source_quote = "Realised I put 10236 in before the 10-min room-temp equilibration, so I re-read it about 30 min later together with 10238."
+confidence = "certain"
+corroboration = "First read at 19.4 C gives Z-prime 0.10 and vehicle CV 28.5 percent; second read at 23.6 C gives Z-prime 0.85 and CV 4.5 percent."
+
+[[annotation]]
+id = "BN-006"
+kind = "flag_plate"
+plate = "MC384-10237"
+scope = "plate"
+reason = """
+The multichannel pipette was sticking during CTG addition, so an unknown subset \
+of wells may have received less reagent. The affected wells cannot be \
+identified from the note, so no wells are excluded; the plate is flagged and \
+its QC metrics are reported as they stand. There is no re-read of this plate."""
+source_entry = "Sat 11/7 - RS"
+source_quote = "On 10237 the multichannel was sticking while adding CTG - some wells may have gotten less reagent."
+confidence = "certain"
+corroboration = "Vehicle CV 25.4 percent and Z-prime 0.196, both far outside the range of the other Layout B plates."
+
+[[annotation]]
+id = "BN-007"
+kind = "no_data_expected"
+plate = "MC384-10239"
+scope = "plate"
+reason = """
+The plate was dropped during transfer and discarded, so it was never treated or \
+read. Its run sheet row has empty treatment and read dates and no reader export \
+exists. Recorded so that the missing data is explained rather than appearing as \
+a gap."""
+source_entry = "Wed 11/4 - RS"
+source_quote = "10239 (PA-028) slipped off the cart during transfer. Discarded."
+confidence = "certain"
+corroboration = "run_sheet.csv comment column reads 'dropped plate during transfer - discarded'; no reader export contains this barcode."
+
+
+# --- Open questions that do not change this batch's results --------------------
+
+[[annotation]]
+id = "BN-008"
+kind = "flag_model"
+plate = ""
+model = "ORG-OV-019"
+scope = "plate"
+reason = """
+The flask looked cloudy before seeding and a mycoplasma test was sent. The \
+result is still pending, so contamination is neither confirmed nor excluded. \
+Results for this model are reported with the caveat attached rather than \
+withheld, because withholding on an unresolved suspicion would be its own \
+distortion. Revisit when the test result arrives."""
+source_entry = "Wed 11/4 - RS"
+source_quote = "OV-019 flask looked a bit cloudy before seeding. Possible contamination? Sent a sample for mycoplasma testing; results pending."
+confidence = "uncertain"
+corroboration = "run_sheet.csv comment for MC384-10238 reads 'myco pending'."
+
+
+# --- Read and considered, no operational effect --------------------------------
+
+[[annotation]]
+id = "BN-009"
+kind = "no_action"
+plate = ""
+scope = "plate"
+reason = """
+The incubator 3 humidity pan was nearly empty and was topped up on 11/2. This \
+is the likely mechanism behind the row P evaporation on MC384-10234 (BN-004) \
+but implies no further correction on its own, since no other row or plate shows \
+a comparable signal depression."""
+source_entry = "Mon 11/2 - JK"
+source_quote = "Humidity pan in incubator 3 was nearly empty - topped it up."
+confidence = "certain"
+corroboration = "Vehicle control medians on plates 10233 and 10235 are within normal range."
+
+[[annotation]]
+id = "BN-010"
+kind = "no_action"
+plate = ""
+scope = "plate"
+reason = """
+A minus-80 freezer alarm sounded overnight on 11/4-11/5. The technician \
+recorded that temperatures were fine and nothing was moved, and no plate in \
+this batch has material stored in that freezer between those dates. No effect \
+on this batch."""
+source_entry = "Thu 11/5 - JK"
+source_quote = "-80 freezer B alarm overnight, temps fine, nothing moved."
+confidence = "certain"
+corroboration = ""
