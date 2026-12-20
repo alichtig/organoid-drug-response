@@ -35,6 +35,7 @@ class WellResult:
     """One well of one plate read, joined to its layout and normalised."""
 
     plate_barcode: str
+    model_id: str                # the organoid model screened in this well
     read_time: datetime | None
     well_id: str                 # true plate well, after any rotation
     source_well_id: str          # position as exported by the reader
@@ -60,6 +61,7 @@ class WellResult:
     def as_row(self) -> dict[str, object]:
         return {
             "plate_barcode": self.plate_barcode,
+            "model_id": self.model_id,
             "read_time": self.read_time,
             "well_id": self.well_id,
             "source_well_id": self.source_well_id,
@@ -209,6 +211,7 @@ def assemble_plate(
         wells.append(
             WellResult(
                 plate_barcode=barcode,
+                model_id=model_id,
                 read_time=read.read_time,
                 well_id=well_id,
                 source_well_id=source_well,

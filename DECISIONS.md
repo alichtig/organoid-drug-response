@@ -394,6 +394,100 @@ Conventions used below:
 - **Where it's handled:** `pipeline/normalise.py`, `_control_values`; test
   `test_excluded_control_wells_leave_the_control_count`.
 
+### D22: AUC is defined explicitly, and computed from observed means
+
+- **What I observed:** the brief requires AUC but leaves its definition to me,
+  and "AUC" means several incompatible things in drug-response work.
+- **Definition used:** the trapezoidal area under observed mean percent
+  viability against **log10** concentration, divided by the log-concentration
+  span, on a 0-100 scale. 100 means full viability at every tested dose (no
+  effect); 0 means complete kill at every dose. Lower is more active.
+- **Why these choices:**
+  - *Log10 concentration*, because serial dilutions are evenly spaced in log, so
+    each dilution step gets equal weight. Integrating in linear concentration
+    would let the top one or two doses dominate the statistic entirely.
+  - *Divided by the span*, so curves tested over different ranges stay
+    comparable. Layout A spans 1 uM to 5.1e-5 uM for trametinib while Layout B
+    spans the same compound differently; without scaling, range differences
+    would masquerade as potency differences.
+  - *Observed means rather than the fitted curve*, so the number stays
+    meaningful when the fit is poor -- which is exactly when a summary is most
+    likely to be over-read. AUC is therefore reported even for curves where no
+    IC50 can be determined.
+- **Where it's handled:** `pipeline/curves.py`, `normalised_auc`.
+- **How a scientist can see it:** the results table reports AUC alongside the
+  tested concentration range, and the README states the definition.
+
+### D23: An IC50 outside the tested range is censored, never extrapolated
+
+- **What I observed:** 9 of 40 model x compound series never reach 50% viability
+  within the tested concentrations, and 2 more show almost no response at all.
+  A four-parameter logistic will happily return a precise-looking IC50 for any
+  of them by extrapolating beyond the data.
+- **Options I considered:** report the extrapolated value, report nothing, or
+  report a bound.
+- **What I chose and why:** report a bound. The value is set to the highest (or
+  lowest) tested concentration with `ic50_censored = True` and a bound character,
+  so the results table shows `>1 uM` rather than a fabricated `3.7 uM`.
+  Extrapolating a logistic past its data is how a compound that was never shown
+  to work acquires a precise potency estimate. Where the maximum observed effect
+  is under 25% inhibition the status is `no_effect` and no IC50 is reported at
+  all, though Emax and AUC still are.
+- **Where it's handled:** `pipeline/curves.py`, `fit_dose_response`.
+- **How a scientist can see it:** `ic50_censored`, `ic50_bound` and
+  `ic50_display` are separate columns, so the censoring survives a CSV export
+  rather than being a formatting detail.
+
+### D24: IC50 is solved for 50% viability, not read off the inflection point
+
+- **What I observed:** the fitted `log_ic50` parameter is the curve's inflection
+  point, which coincides with 50% viability only when the fitted top is exactly
+  100 and the bottom exactly 0. Real control variability makes that rare: fitted
+  tops in this batch range from 95.3 to 105.1 and bottoms from -50.0 to 58.5.
+- **What I chose and why:** solve the fitted curve explicitly for the
+  concentration at which viability equals 50, rather than reporting the
+  inflection parameter. For a curve with top 90 and bottom 20, the inflection
+  sits at 55% viability and the true 50% crossing is at a measurably higher
+  concentration. There is a test asserting the crossing by substituting the
+  reported IC50 back into the fitted curve and checking it returns 50%.
+- **Where it's handled:** `pipeline/curves.py`, the crossing solve in
+  `fit_dose_response`; test
+  `test_ic50_is_solved_for_fifty_percent_not_taken_from_the_inflection`.
+
+### D25: Emax comes from the data, not the fitted asymptote
+
+- **What I observed:** the fitted bottom is an extrapolation to infinite dose and
+  in four fits converged to its own constraint (-50% viability), which is not a
+  physically meaningful level.
+- **What I chose and why:** Emax is `100 - min(observed mean viability)` across
+  the tested concentrations, reported as percent inhibition. It is a statement
+  about what was measured rather than about where the curve would go. When a
+  fitted parameter rests on its constraint, a note is attached saying the shape
+  parameters should not be interpreted -- this fires on four of the 40 series.
+- **Where it's handled:** `pipeline/curves.py`; test
+  `test_emax_comes_from_observed_data_not_the_fitted_asymptote`.
+
+### D26: Genotype-matched responses were used to validate the whole pipeline
+
+- **What I observed:** the model registry records driver mutations, which gives
+  an independent prediction of which compounds should work. If the pipeline
+  were wrong anywhere -- dose direction, unit conversion, well mapping,
+  normalisation -- these would not line up.
+
+  | Model | Genotype | Expectation | Result |
+  |---|---|---|---|
+  | ORG-LU-014 | KRAS G12C | sotorasib active | IC50 0.078 uM |
+  | ORG-LU-022 | EGFR L858R | osimertinib active | IC50 0.017 uM |
+  | ORG-LU-022 | not G12C | sotorasib inactive | censored > 10 uM |
+  | ORG-OV-019 | BRCA1 | olaparib active | IC50 1.21 uM |
+  | ORG-PA-007, ORG-LU-014, ORG-CR-031 | BRCA1 wild type | olaparib inactive | censored > 30 uM |
+  | ORG-CR-031 | KRAS G12D | sotorasib inactive | censored > 10 uM |
+
+- **Why this matters:** every one of these is a prediction the pipeline could
+  have failed, and none of them is enforced by any test. They are the strongest
+  available evidence that the chain from raw RLU to reported IC50 is correct,
+  and they are a biological check rather than a software one.
+
 ---
 
 ## Design decisions
@@ -480,6 +574,24 @@ Conventions used below:
   which matters for a file whose purpose is to explain itself to a reviewer.
 - **Trade-offs:** read-only in the standard library, which is all the pipeline
   needs; a writer would require a third-party package.
+
+### A7: The 4PL orientation is asserted by tests, not left implicit
+
+- **Decision:** `four_parameter_logistic` is written so that `top` is the
+  low-dose plateau and `bottom` the high-dose plateau, and three tests assert
+  that the curve decreases with concentration and approaches the named
+  asymptotes.
+- **Why:** I had the orientation inverted on the first attempt --
+  `bottom + (top - bottom)/...` returns `bottom` at low dose, i.e. a curve that
+  *rises* with concentration. The fits still converged, because the optimiser
+  simply swapped the two asymptotes to minimise residuals, and the reported
+  IC50 values were unchanged for symmetric curves. What it broke was the
+  explicit 50%-crossing solve (D24), which depends on knowing which parameter is
+  which, and the interpretability of `fit_top` and `fit_bottom` in the results
+  table. A latent bug that produces correct-looking numbers is the dangerous
+  kind, which is why the convention is now pinned by assertions rather than by a
+  comment.
+- **Trade-offs:** none; three short tests.
 
 ---
 
