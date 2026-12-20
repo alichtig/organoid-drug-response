@@ -1,0 +1,21 @@
+# Keep the build context small and deterministic.
+.git
+.gitignore
+.github
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.venv
+venv
+.devcontainer
+
+# Pipeline products: regenerated inside the container, never copied in.
+outputs/
+logs/
+*.duckdb
+!data/genomics.duckdb
+
+# Editor and OS noise
+.idea
+.vscode
+.DS_Store

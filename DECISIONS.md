@@ -647,6 +647,51 @@ Conventions used below:
 - **Trade-offs:** the console no longer lists every affected well; the database
   still does.
 
+### A12: The container runs as root
+
+- **Decision:** no `USER` directive; the image runs as root.
+- **Why:** `outputs/` and `logs/` are bind-mounted so the reviewers can inspect
+  the database and logs on the host after a container exits. A fixed non-root
+  UID in the image collides with host directory ownership differently on Docker
+  Desktop, OrbStack, Colima and rootless Podman, all four of which
+  `docs/submission_checklist.md` says may be used. A failed write to `outputs/`
+  would break the evaluation outright, whereas the security benefit of dropping
+  privileges in a local analysis container that exposes no network service and
+  handles synthetic data is small.
+- **Trade-offs:** files written to the bind mounts are root-owned on a Linux
+  host. In a real deployment I would pass the host UID in at build time instead.
+
+### A13: Python is pinned to 3.12 in the image, with floors in requirements
+
+- **Decision:** `FROM python:3.12-slim`, while `requirements.txt` sets lower
+  bounds rather than exact pins.
+- **Why:** the images must build on both `arm64` and `amd64`. numpy, scipy and
+  duckdb all publish manylinux wheels for both architectures at Python 3.12;
+  on a newer Python a wheel may not exist yet, and pip would fall back to
+  compiling scipy from source inside a slim image with no toolchain. Pinning the
+  interpreter buys the wheel guarantee; floors on the packages avoid the
+  opposite failure, where an exact pin happens to lack a wheel for one
+  architecture. The code itself needs 3.11 or newer for `tomllib`.
+- **Trade-offs:** the container's Python differs from my local 3.15, so a
+  version-specific bug could in principle appear in one and not the other. The
+  container is the environment that is evaluated, so that is the one that is
+  pinned.
+
+### A14: The Challenge 2 database is opened read-only
+
+- **Decision:** `sql/run_queries.py` connects to `data/genomics.duckdb` with
+  `read_only=True`.
+- **Why:** the packet database is covered by `data/MANIFEST.sha256`, which the
+  reviewers verify on a fresh clone, so it must come out byte-identical. I
+  measured what a read-write open does rather than assuming: with DuckDB 2.0.1 a
+  connection running only SELECTs leaves the file unchanged and writes no WAL,
+  so read-only is not strictly necessary for the queries as written. It is used
+  anyway because `requirements.txt` sets only a floor on the DuckDB version, the
+  file was created with 1.1, and a storage-format upgrade on a read-write open
+  with a newer release would rewrite it. It also makes the guarantee structural
+  rather than contingent on every future query staying read-only.
+- **Trade-offs:** none for this use.
+
 ---
 
 ## Problems found but not fixed

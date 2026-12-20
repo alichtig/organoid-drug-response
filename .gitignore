@@ -24,3 +24,10 @@ venv/
 
 # Secrets
 .env
+
+outputs/
+logs/*.jsonl
+
+# Pipeline products
+outputs/
+logs/

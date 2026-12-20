@@ -1,0 +1,58 @@
+# The four commands docs/submission_checklist.md says will be run:
+#
+#   docker compose build
+#   docker compose run --rm pipeline   # raw files -> curated tables -> DuckDB
+#   docker compose run --rm sql        # Challenge 2 queries -> outputs/sql/
+#   docker compose run --rm tests      # the full test suite
+#   docker compose up app              # the app at http://localhost:8080
+#
+# Every service uses the same image, so `docker compose build` builds once.
+# outputs/ and logs/ are bind-mounted so the database, CSVs and structured logs
+# are inspectable on the host after a container exits.
+
+x-image: &image
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: organoid-drug-response:latest
+
+services:
+  pipeline:
+    <<: *image
+    container_name: organoid-pipeline
+    command: ["python", "-m", "pipeline.run"]
+    volumes:
+      - ./outputs:/app/outputs
+      - ./logs:/app/logs
+
+  sql:
+    <<: *image
+    container_name: organoid-sql
+    command: ["python", "-m", "sql.run_queries"]
+    volumes:
+      - ./outputs:/app/outputs
+      - ./logs:/app/logs
+
+  tests:
+    <<: *image
+    container_name: organoid-tests
+    command: ["python", "-m", "pytest", "tests/", "-v", "--tb=short"]
+    # The suite runs the pipeline end to end into a temporary directory, so no
+    # bind mount is needed and a test run cannot disturb a real outputs/.
+
+  app:
+    <<: *image
+    container_name: organoid-app
+    command: ["python", "-m", "app.main"]
+    ports:
+      - "8080:8080"
+    environment:
+      ORGANOID_DB: /app/outputs/organoid.duckdb
+      ORGANOID_RAW_DIR: /app/data/raw
+    volumes:
+      - ./outputs:/app/outputs
+      - ./logs:/app/logs
+      # The app's upload feature writes reader exports into the raw directory,
+      # so this is mounted read-write. The packet's own files are never
+      # modified; new files are added alongside them.
+      - ./data/raw/reader_exports:/app/data/raw/reader_exports
